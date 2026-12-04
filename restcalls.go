@@ -165,6 +165,25 @@ func sendCatchup(resourceId string) {
 	time.Sleep(30 * time.Second)
 }
 
+// getBody GETs a Glowmarkt URL and returns the body of a 200 response.
+// retryable is true for network errors/timeouts and 5xx responses.
+func getBody(url string) (body []byte, retryable bool, err error) {
+	resp, err := glowGet(url)
+	if err != nil {
+		return nil, true, err
+	}
+	defer resp.Body.Close()
+
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, true, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode >= 500, fmt.Errorf("readings API returned %d: %s", resp.StatusCode, truncate(string(body), 300))
+	}
+	return body, false, nil
+}
+
 // fetchReadings gets half-hourly readings for a resource between from and to (UTC).
 // Consumption resources return kWh; cost resources return pence.
 func fetchReadings(resourceId string, from, to time.Time) (*veConsumptionData, error) {
@@ -176,15 +195,22 @@ func fetchReadings(resourceId string, from, to time.Time) (*veConsumptionData, e
 	url := resourceUrl + resourceId + "/readings?period=PT30M&function=sum&nulls=1" +
 		"&from=" + from.UTC().Format(glowTimeFmt) + "&to=" + to.UTC().Format(glowTimeFmt)
 
-	resp, err := glowGet(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("readings API returned %d: %s", resp.StatusCode, string(body))
+	// Glowmarkt occasionally takes longer than the timeout or returns a 5xx; retry those.
+	const attempts = 3
+	var body []byte
+	for attempt := 1; ; attempt++ {
+		var retryable bool
+		var err error
+		body, retryable, err = getBody(url)
+		if err == nil {
+			break
+		}
+		if !retryable || attempt == attempts {
+			return nil, err
+		}
+		wait := time.Duration(attempt*10) * time.Second
+		fmt.Printf("Retrying in %s (attempt %d of %d failed: %v)\n", wait, attempt, attempts, err)
+		time.Sleep(wait)
 	}
 
 	var details veConsumptionData
@@ -209,11 +235,13 @@ func getMeterReadings(m meter, from, to time.Time, catchup bool) error {
 
 	totalKwh := 0.0
 	points := make([]*write.Point, 0, len(usage.Data))
+	haveUsage := make(map[int64]bool, len(usage.Data))
 	for _, d := range usage.Data {
 		if d.Missing {
 			continue
 		}
 		totalKwh += d.Kwh
+		haveUsage[d.Timestamp.Unix()] = true
 		points = append(points, readingPoint(m.name, "kwh", d.Kwh, d.Timestamp))
 	}
 	if err := writePoints(points); err != nil {
@@ -223,8 +251,8 @@ func getMeterReadings(m meter, from, to time.Time, catchup bool) error {
 		m.name, from.UTC().Format(glowTimeFmt), to.UTC().Format(glowTimeFmt), len(points), totalKwh)
 
 	// Cost is a nice-to-have: a failure here is logged but doesn't fail the chunk.
-	if m.costId != "" {
-		if err := getCostReadings(m, from, to); err != nil {
+	if m.costId != "" && len(haveUsage) > 0 {
+		if err := getCostReadings(m, from, to, haveUsage); err != nil {
 			fmt.Printf("WARNING: %s cost readings unavailable for %s to %s: %v\n",
 				m.name, from.UTC().Format(dateFmt), to.UTC().Format(dateFmt), err)
 		}
@@ -233,7 +261,9 @@ func getMeterReadings(m meter, from, to time.Time, catchup bool) error {
 }
 
 // getCostReadings writes the half-hourly cost (pence, usage only) for one meter.
-func getCostReadings(m meter, from, to time.Time) error {
+// The cost resource returns 0 rather than null when there's no usage data, so only
+// periods that have a kWh reading (haveUsage, keyed by unix seconds) are written.
+func getCostReadings(m meter, from, to time.Time, haveUsage map[int64]bool) error {
 	cost, err := fetchReadings(m.costId, from, to)
 	if err != nil {
 		return err
@@ -245,7 +275,7 @@ func getCostReadings(m meter, from, to time.Time) error {
 	totalPence := 0.0
 	points := make([]*write.Point, 0, len(cost.Data))
 	for _, d := range cost.Data {
-		if d.Missing {
+		if d.Missing || !haveUsage[d.Timestamp.Unix()] {
 			continue
 		}
 		totalPence += d.Kwh // the value column; for a cost resource it's pence

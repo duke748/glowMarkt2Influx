@@ -129,7 +129,7 @@ Panels for data you haven't set up (MQTT, weather) show "No data". The queries a
 
 ### About price history
 
-Glowmarkt's tariff endpoint returns only the **current** unit rate and standing charge. Its cost resources do have history: each half hour's usage cost in pence, worked out from the tariff your supplier reported through the meter. Dividing that cost by kWh gives the unit rate you were actually charged on each past day. The backfill fetches it for you. Standing charges have no history in Glowmarkt, so they're recorded daily from when you start running this version. The tariff comes from your supplier through the meter and is occasionally wrong, so compare it with a bill.
+Glowmarkt's tariff endpoint returns only the **current** unit rate and standing charge. Its cost resources do have history: each half hour's usage cost in pence, worked out from the tariff your supplier reported through the meter. Dividing that cost by kWh gives the unit rate you were actually charged on each past day. The backfill fetches it for you. One exception: for periods before Glowmarkt's tariff records begin, it seems to use your *current* rate. In testing, the first three weeks of history all came out at exactly today's unit rate before switching to the real historical rate. Treat the first few weeks of price history with suspicion. Standing charges have no history in Glowmarkt, so they're recorded daily from when you start running this version. The tariff comes from your supplier through the meter and is occasionally wrong, so compare it with a bill.
 
 ## Writing your own Flux queries: comparing with last year
 
