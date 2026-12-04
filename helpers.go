@@ -41,6 +41,22 @@ func logSetting(name, value string) {
 	fmt.Printf("%s = %s\n", name, value)
 }
 
+// roundCoordinate reads a latitude/longitude and rounds it to 2 decimal places (about 1km).
+// Weather data is far coarser than that, so extra precision only gives away your exact address.
+func roundCoordinate(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		return ""
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		log.Fatalf("%s must be a number, got %q", name, v)
+	}
+	rounded := strconv.FormatFloat(f, 'f', 2, 64)
+	logSetting(name, rounded)
+	return rounded
+}
+
 // today returns midnight UTC of the current UTC date.
 func today() time.Time {
 	return time.Now().UTC().Truncate(24 * time.Hour)
@@ -64,8 +80,8 @@ func setRequiredEnvironmentVariables() {
 	}
 
 	// Weather (optional - enabled when latitude and longitude are both set)
-	latitude = getOptionalEnvVar("latitude", "")
-	longitude = getOptionalEnvVar("longitude", "")
+	latitude = roundCoordinate("latitude")
+	longitude = roundCoordinate("longitude")
 	tz := getOptionalEnvVar("timezone", "Europe/London")
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
