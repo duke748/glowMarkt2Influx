@@ -5,174 +5,264 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/ioutil"
-	"log"
 	"net/http"
+	"sync"
 	"time"
+
+	"github.com/influxdata/influxdb-client-go/v2/api/write"
 )
+
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+var tokenMu sync.Mutex
+
+type meter struct {
+	name       string
+	resourceId string // consumption (kWh)
+	costId     string // cost (pence); empty if the account doesn't have one
+}
+
+// meters returns the consumption resources this account has (gas is skipped if there isn't one).
+func meters() []meter {
+	var m []meter
+	if electricityConsumptionId != "" {
+		m = append(m, meter{"Electricity", electricityConsumptionId, electricityCostId})
+	}
+	if gasConsumptionId != "" {
+		m = append(m, meter{"Gas", gasConsumptionId, gasCostId})
+	}
+	return m
+}
+
+// ensureToken returns a valid Glowmarkt token, logging in again if it's missing or expires within the hour.
+func ensureToken() (string, error) {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
+
+	if token != "" && time.Now().Add(time.Hour).Unix() < tokenExpiry {
+		return token, nil
+	}
+
+	auth, err := getToken()
+	if err != nil {
+		return "", err
+	}
+	token = auth.Token
+	tokenExpiry = auth.Exp
+	fmt.Printf("Logged in to Glowmarkt, token expires %s\n", time.Unix(tokenExpiry, 0).UTC().Format(time.RFC3339))
+	return token, nil
+}
+
+// getToken logs in to the Glowmarkt API.
+func getToken() (authorisation, error) {
+	var auth authorisation
+
+	body, err := json.Marshal(authBody{Username: glowUsername, Password: glowPassword, ApplicationId: applicationId})
+	if err != nil {
+		return auth, err
+	}
+
+	req, err := http.NewRequest("POST", authUrl, bytes.NewBuffer(body))
+	if err != nil {
+		return auth, fmt.Errorf("creating auth request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return auth, fmt.Errorf("calling auth API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return auth, fmt.Errorf("auth API returned %d: %s", resp.StatusCode, string(respBody))
+	}
+	if err := json.Unmarshal(respBody, &auth); err != nil {
+		return auth, fmt.Errorf("reading auth response: %w", err)
+	}
+	if !auth.Valid || auth.Token == "" {
+		return auth, fmt.Errorf("auth API did not return a valid token - check glowUsername/glowPassword")
+	}
+	return auth, nil
+}
+
+// glowGet performs an authenticated GET against the Glowmarkt API.
+func glowGet(url string) (*http.Response, error) {
+	tok, err := ensureToken()
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", "application/json")
+	req.Header.Add("applicationId", applicationId)
+	req.Header.Add("token", tok)
+	return httpClient.Do(req)
+}
 
 // Gets all the virtual Entity Id's and stores them in Variables
 func getVirtualEntities() error {
-	checkIfTokenExpired(tokenStruct.Exp)
-	client := &http.Client{
-		Timeout: time.Second * 10,
-	}
-	req, err := http.NewRequest("GET", baseUrl+"virtualentity/", nil)
+	resp, err := glowGet(baseUrl + "virtualentity/")
 	if err != nil {
-		return fmt.Errorf("got error %s", err.Error())
+		return err
 	}
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("applicationId", applicationId)
-	req.Header.Add("token", token)
+	defer resp.Body.Close()
 
-	response, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("got error %s", err.Error())
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("virtualentity API returned %d: %s", resp.StatusCode, string(body))
 	}
 
-	if response.StatusCode == http.StatusOK {
-		bodyBytes, err := io.ReadAll(response.Body)
-		if err != nil {
-			log.Fatal(err)
+	var ves virtualEntities
+	if err := json.Unmarshal(body, &ves); err != nil {
+		return fmt.Errorf("reading virtualentity response: %w", err)
+	}
+
+	// Find the virtual entity that has resources
+	for _, ve := range ves {
+		if len(ve.Resources) == 0 {
+			continue
 		}
-		bodyString := string(bodyBytes)
-
-		// Create a var of ve's details of type virtualEntities struct
-		var ves virtualEntities
-
-		// Unmarshall into the ves object
-		json.Unmarshal([]byte(bodyString), &ves)
-
-		// Find the virtual entity that has resources
-		for _, ve := range ves {
-			if len(ve.Resources) > 0 {
-				// Loop through the resources slice and return the Ids
-				for _, resource := range ve.Resources {
-					// fmt.Println("name: ", resource.Name)
-					switch resource.Name {
-					case "gas consumption":
-						gasConsumptionId = resource.ResourceID
-					case "gas cost":
-						gasCostId = resource.ResourceID
-					case "electricity consumption":
-						electricityConsumptionId = resource.ResourceID
-					case "electricity cost":
-						electricityCostId = resource.ResourceID
-					}
-				}
-				break // Exit once we find the VE with resources
+		for _, resource := range ve.Resources {
+			switch resource.Name {
+			case "gas consumption":
+				gasConsumptionId = resource.ResourceID
+			case "gas cost":
+				gasCostId = resource.ResourceID
+			case "electricity consumption":
+				electricityConsumptionId = resource.ResourceID
+			case "electricity cost":
+				electricityCostId = resource.ResourceID
 			}
 		}
-
-		fmt.Println("gasConsumptionId: ", gasConsumptionId)
-		fmt.Println("gasCostId: ", gasCostId)
-		fmt.Println("electricityConsumptionId: ", electricityConsumptionId)
-		fmt.Println("electricityCostId: ", electricityCostId)
+		break
 	}
 
-	defer response.Body.Close()
+	fmt.Println("gasConsumptionId: ", gasConsumptionId)
+	fmt.Println("gasCostId: ", gasCostId)
+	fmt.Println("electricityConsumptionId: ", electricityConsumptionId)
+	fmt.Println("electricityCostId: ", electricityCostId)
 
+	if len(meters()) == 0 {
+		return fmt.Errorf("no electricity or gas consumption resources found on this Glowmarkt account")
+	}
 	return nil
 }
 
-func sendCatchup(entityId string) {
-	checkIfTokenExpired(tokenStruct.Exp)
-	client := &http.Client{
-		Timeout: time.Second * 10,
-	}
-	req, err := http.NewRequest("GET", baseUrl+"resource/"+entityId+"/catchup", nil)
+// sendCatchup asks Glowmarkt to pull the latest data from the meter, then waits for it to arrive.
+func sendCatchup(resourceId string) {
+	resp, err := glowGet(resourceUrl + resourceId + "/catchup")
 	if err != nil {
-		fmt.Println("Error")
+		fmt.Println("Catchup request failed:", err)
+		return
 	}
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("applicationId", applicationId)
-	req.Header.Add("token", token)
-
-	response, err := client.Do(req)
-	if err != nil {
-		fmt.Println("Error")
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		fmt.Println("Sent catchup")
 	}
-
-	if response.StatusCode == http.StatusOK {
-		fmt.Println("Sent Refresh")
-	}
-
-	defer response.Body.Close()
 	time.Sleep(30 * time.Second)
 }
 
-func pullTodaysReadings() {
-	// Grab the current time to nearest 30 minutes of data that will be available
-	timeTo := getTimeToNearest30()
+// fetchReadings gets half-hourly readings for a resource between from and to (UTC).
+// Consumption resources return kWh; cost resources return pence.
+func fetchReadings(resourceId string, from, to time.Time) (*veConsumptionData, error) {
+	url := resourceUrl + resourceId + "/readings?period=PT30M&function=sum" +
+		"&from=" + from.UTC().Format(glowTimeFmt) + "&to=" + to.UTC().Format(glowTimeFmt)
 
-	// Grab todays date range
-	dateStart := time.Now().Format("2006-01-02") + "T00:00:00"
-	dateEnd := time.Now().Format("2006-01-02") + timeTo
+	resp, err := glowGet(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 
-	// Yesterdays date range
-	yesterdayDateStart := time.Now().AddDate(0, 0, -1).Format("2006-01-02") + "T00:00:00"
-	yesterdayDateEnd := time.Now().AddDate(0, 0, -1).Format("2006-01-02") + "T23:59:59"
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("readings API returned %d: %s", resp.StatusCode, string(body))
+	}
 
-	fmt.Println("dateStart: ", dateStart)
-	fmt.Println("dateEnd: ", dateEnd)
-	fmt.Println("yesterdayDateStart: ", yesterdayDateStart)
-	fmt.Println("yesterdayDateEnd: ", yesterdayDateEnd)
-
-	getMeterReadings(electricityConsumptionId, "PT30M&function=sum&from="+dateStart+"&to="+dateEnd, "Electricity", catchupRequired)
-	getMeterReadings(gasConsumptionId, "PT30M&function=sum&from="+dateStart+"&to="+dateEnd, "Gas", catchupRequired)
-
+	var details veConsumptionData
+	if err := json.Unmarshal(body, &details); err != nil {
+		return nil, fmt.Errorf("reading readings response: %w", err)
+	}
+	return &details, nil
 }
 
-// Get Token
-func getToken() (authorisation, error) {
-	// Create authorisationContent obj of type authorisation struct
-	var authorisationContent authorisation
-
-	// Construct JSON to send to glowmarkt api auth
-	var jsonData = []byte(`{
-		"username": "` + glowUsername + `",
-		"password": "` + glowPassword + `",
-		"applicationId" : "b0f1b774-a586-4f72-9edd-27ead8aa7a8d"
-	}`)
-
-	request, error := http.NewRequest("POST", authUrl, bytes.NewBuffer(jsonData))
-	request.Header.Set("Content-Type", "application/json; charset=UTF-8")
-	if error != nil {
-		return authorisationContent, fmt.Errorf("ERROR creating Post to %s -> %s", authUrl, error)
+// getMeterReadings fetches half-hourly readings for one meter and writes them to InfluxDB:
+// kWh into field "kwh" and, where the account has a cost resource, pence into field "cost_p"
+// on the same points. Writing the same timestamps again overwrites them, so overlapping ranges are safe.
+func getMeterReadings(m meter, from, to time.Time, catchup bool) error {
+	if catchup {
+		sendCatchup(m.resourceId)
 	}
 
-	client := &http.Client{}
-	response, error := client.Do(request)
-	if error != nil {
-		return authorisationContent, fmt.Errorf("ERROR creating http client -> %s", error)
-	}
-	defer response.Body.Close()
-
-	fmt.Println("response Status:", response.Status)
-	respBody, _ := ioutil.ReadAll(response.Body)
-
-	if response.StatusCode == http.StatusOK {
-		// Unmarshall into the authorisationContent object
-		json.Unmarshal([]byte(respBody), &authorisationContent)
-	}
-
-	// Return the struct
-	return authorisationContent, nil
-}
-
-func (r *vEConsumptionDataSlice) UnmarshalJSON(b []byte) error {
-
-	var vals []float64
-	if err := json.Unmarshal(b, &vals); err != nil {
+	usage, err := fetchReadings(m.resourceId, from, to)
+	if err != nil {
 		return err
 	}
 
-	if len(vals) != 2 {
-		return fmt.Errorf("Expected two values in '%s' but got %s", string(b), fmt.Sprint(len(vals)))
+	totalKwh := 0.0
+	points := make([]*write.Point, 0, len(usage.Data))
+	for _, d := range usage.Data {
+		totalKwh += d.Kwh
+		points = append(points, readingPoint(m.name, "kwh", d.Kwh, d.Timestamp))
+	}
+	if err := writePoints(points); err != nil {
+		return fmt.Errorf("writing to InfluxDB: %w", err)
+	}
+	fmt.Printf("%s %s to %s: wrote %d readings, %.3f kWh total\n",
+		m.name, from.UTC().Format(glowTimeFmt), to.UTC().Format(glowTimeFmt), len(points), totalKwh)
+
+	// Cost is a nice-to-have: a failure here is logged but doesn't fail the chunk.
+	if m.costId != "" {
+		if err := getCostReadings(m, from, to); err != nil {
+			fmt.Printf("WARNING: %s cost readings unavailable for %s to %s: %v\n",
+				m.name, from.UTC().Format(dateFmt), to.UTC().Format(dateFmt), err)
+		}
+	}
+	return nil
+}
+
+// getCostReadings writes the half-hourly cost (pence, usage only) for one meter.
+func getCostReadings(m meter, from, to time.Time) error {
+	cost, err := fetchReadings(m.costId, from, to)
+	if err != nil {
+		return err
+	}
+	if cost.Units != "" && cost.Units != "pence" {
+		return fmt.Errorf("expected units of pence but got %q, not writing", cost.Units)
 	}
 
-	r.Timestamp = time.Unix(int64(vals[0]), 0)
-	r.Kwh = vals[1]
-
+	totalPence := 0.0
+	points := make([]*write.Point, 0, len(cost.Data))
+	for _, d := range cost.Data {
+		totalPence += d.Kwh // the value column; for a cost resource it's pence
+		points = append(points, readingPoint(m.name, "cost_p", d.Kwh, d.Timestamp))
+	}
+	if err := writePoints(points); err != nil {
+		return fmt.Errorf("writing to InfluxDB: %w", err)
+	}
+	fmt.Printf("%s cost: wrote %d readings, £%.2f total\n", m.name, len(points), totalPence/100)
 	return nil
+}
+
+func readingPoint(meterName, field string, value float64, t time.Time) *write.Point {
+	return write.NewPoint("Reading", map[string]string{"meter": meterName}, map[string]interface{}{field: value}, t)
+}
+
+// pullRecentReadings is the regular poll. It re-reads yesterday as well as today,
+// so readings that reach Glowmarkt late (common with DCC data) still get picked up.
+func pullRecentReadings() {
+	from := today().AddDate(0, 0, -1)
+	to := time.Now().UTC()
+
+	for _, m := range meters() {
+		if err := getMeterReadings(m, from, to, catchupRequired); err != nil {
+			fmt.Printf("ERROR: %s poll failed: %v\n", m.name, err)
+		}
+	}
+
+	updateTariffs()
+	updateRecentWeather()
 }

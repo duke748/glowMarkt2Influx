@@ -5,111 +5,49 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// func getLast30days() {
+const dateFmt = "2006-01-02"
+const glowTimeFmt = "2006-01-02T15:04:05"
 
-// 	for i := -1; i > -31; i-- {
-// 		fmt.Println(i)
-
-// 		// Yesterdays date range
-// 		yesterdayDateStart := time.Now().AddDate(0, 0, i).Format("2006-01-02") + "T00:00:00"
-// 		yesterdayDateEnd := time.Now().AddDate(0, 0, i).Format("2006-01-02") + "T23:59:59"
-
-// 		fmt.Println("yesterdayDateStart: ", yesterdayDateStart)
-// 		fmt.Println("yesterdayDateEnd: ", yesterdayDateEnd)
-
-// 		getMeterReadings(electricityConsumptionId, "PT30M&function=sum&from="+yesterdayDateStart+"&to="+yesterdayDateEnd, "Electricity")
-// 		getMeterReadings(gasConsumptionId, "PT30M&function=sum&from="+yesterdayDateStart+"&to="+yesterdayDateEnd, "Gas")
-
-// 	}
-
-// }
-
-func getLastXdays(days int) {
-
-	for i := -1; i > -days; i-- {
-		fmt.Println(i)
-
-		// date range
-		dateStart := time.Now().AddDate(0, 0, i).Format("2006-01-02") + "T00:00:00"
-		dateEnd := time.Now().AddDate(0, 0, i).Format("2006-01-02") + "T23:59:59"
-
-		getMeterReadings(electricityConsumptionId, "PT30M&function=sum&from="+dateStart+"&to="+dateEnd, "Electricity", false)
-		getMeterReadings(gasConsumptionId, "PT30M&function=sum&from="+dateStart+"&to="+dateEnd, "Gas", false)
-
+// getEnvVar returns a required environment variable, exiting if it is missing.
+func getEnvVar(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		log.Fatal("Missing environment variable ", name)
 	}
-
+	logSetting(name, v)
+	return v
 }
 
-// Returns time to the nearest 30 minutes of Glowmarkt data
-func getTimeToNearest30() string {
-
-	// Get current HH:MM & ignore seconds
-	hour, min, _ := time.Now().Clock()
-
-	switch true {
-	case min <= 29:
-		strMin = "00"
-		break
-	case min >= 30:
-		strMin = "30"
-
+// getOptionalEnvVar returns an environment variable, or fallback if it isn't set.
+func getOptionalEnvVar(name, fallback string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		return fallback
 	}
-	var strHour string
-	if hour < 10 {
-		strHour = "0" + strconv.Itoa(hour)
-	} else {
-		strHour = strconv.Itoa(hour)
-	}
-
-	timeTo := fmt.Sprintf("T%s:%s:00", strHour, strMin)
-
-	return timeTo
+	logSetting(name, v)
+	return v
 }
 
-// Will check if token has expired by passing the expiry time
-func checkIfTokenExpired(expiryTime int64) bool {
-	t := time.Now().Unix()
-	if expiryTime > t {
-		fmt.Printf("Token has expired '%s'. ", ConvertTime(expiryTime))
-
-		// Get new token
-		tokenStruct, err := getToken()
-		if err != nil {
-			log.Fatal("ERROR: ", err)
-		}
-
-		// Set variables with updated token details
-		token = tokenStruct.Token
-		tokenExpiry = tokenStruct.Exp
-		os.Setenv("glowToken", token)
-		os.Setenv("glowTokenExpiry", strconv.Itoa(int(tokenExpiry)))
-		return false
+// logSetting prints a setting at startup, hiding passwords and tokens.
+func logSetting(name, value string) {
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "password") || strings.Contains(lower, "token") {
+		value = "********"
 	}
-	return true
+	fmt.Printf("%s = %s\n", name, value)
 }
 
-// Gets Environment variables
-func getEnvVar(strIn string) string {
-	strRet := os.Getenv(strIn)
-	if strRet == "" {
-		log.Fatal("Missing environment variable ", strIn)
-	}
-	fmt.Printf("%s = %s\n", strIn, strRet)
-	return strRet
-}
-
-// Converts from Unix timestamp to readable time
-func ConvertTime(timeIn int64) time.Time {
-	unixTime := time.Unix(timeIn, 0)
-	return unixTime
+// today returns midnight UTC of the current UTC date.
+func today() time.Time {
+	return time.Now().UTC().Truncate(24 * time.Hour)
 }
 
 // Sets up all the required environment variables
 func setRequiredEnvironmentVariables() {
-	// Pull glow username and password from environment variables
 	glowUsername = getEnvVar("glowUsername")
 	glowPassword = getEnvVar("glowPassword")
 	influxDbToken = getEnvVar("influxDbToken")
@@ -121,4 +59,58 @@ func setRequiredEnvironmentVariables() {
 	if defaultInterval == 0 {
 		defaultInterval = 30
 	}
+	if defaultInterval < 5 {
+		defaultInterval = 5
+	}
+
+	// Weather (optional - enabled when latitude and longitude are both set)
+	latitude = getOptionalEnvVar("latitude", "")
+	longitude = getOptionalEnvVar("longitude", "")
+	tz := getOptionalEnvVar("timezone", "Europe/London")
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		log.Fatalf("Invalid timezone %q: %v", tz, err)
+	}
+	localZone = loc
+
+	// MQTT from a Glow display / CAD (optional - enabled when mqttBroker is set)
+	mqttBroker = getOptionalEnvVar("mqttBroker", "")
+	mqttUsername = getOptionalEnvVar("mqttUsername", "")
+	mqttPassword = getOptionalEnvVar("mqttPassword", "")
+	mqttTopicPrefix = getOptionalEnvVar("mqttTopicPrefix", "glow")
+}
+
+// backfillRangeFromEnv reads backfillDays or backfillFrom/backfillTo.
+// ok is false when no backfill was requested, in which case the app runs normally.
+func backfillRangeFromEnv() (from, to time.Time, ok bool) {
+	to = today()
+
+	if v := os.Getenv("backfillTo"); v != "" {
+		t, err := time.Parse(dateFmt, v)
+		if err != nil {
+			log.Fatalf("backfillTo must be YYYY-MM-DD, got %q", v)
+		}
+		to = t
+	}
+
+	if v := os.Getenv("backfillFrom"); v != "" {
+		t, err := time.Parse(dateFmt, v)
+		if err != nil {
+			log.Fatalf("backfillFrom must be YYYY-MM-DD, got %q", v)
+		}
+		from = t
+	} else if v := os.Getenv("backfillDays"); v != "" {
+		days, err := strconv.Atoi(v)
+		if err != nil || days < 1 {
+			log.Fatalf("backfillDays must be a whole number of 1 or more, got %q", v)
+		}
+		from = to.AddDate(0, 0, -days)
+	} else {
+		return time.Time{}, time.Time{}, false
+	}
+
+	if from.After(to) {
+		log.Fatalf("Backfill start %s is after end %s", from.Format(dateFmt), to.Format(dateFmt))
+	}
+	return from, to, true
 }
