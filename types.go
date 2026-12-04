@@ -1,6 +1,10 @@
 package main
 
-import "time"
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
 
 type authBody struct {
 	Username      string `json:"username"`
@@ -19,9 +23,30 @@ type authorisation struct {
 	Name string `json:"name"`
 }
 
+// One reading from the API, sent as a [unix seconds, value] pair.
+// Value is kWh for consumption resources and pence for cost resources.
 type vEConsumptionDataSlice struct {
 	Timestamp time.Time
 	Kwh       float64
+	Missing   bool // the API sent null for this period
+}
+
+func (r *vEConsumptionDataSlice) UnmarshalJSON(b []byte) error {
+	var vals []*float64
+	if err := json.Unmarshal(b, &vals); err != nil {
+		return err
+	}
+	if len(vals) != 2 || vals[0] == nil {
+		return fmt.Errorf("expected [timestamp, value] but got %s", string(b))
+	}
+
+	r.Timestamp = time.Unix(int64(*vals[0]), 0)
+	if vals[1] == nil {
+		r.Missing = true
+	} else {
+		r.Kwh = *vals[1]
+	}
+	return nil
 }
 
 type veConsumptionData struct {

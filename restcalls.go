@@ -168,7 +168,12 @@ func sendCatchup(resourceId string) {
 // fetchReadings gets half-hourly readings for a resource between from and to (UTC).
 // Consumption resources return kWh; cost resources return pence.
 func fetchReadings(resourceId string, from, to time.Time) (*veConsumptionData, error) {
-	url := resourceUrl + resourceId + "/readings?period=PT30M&function=sum" +
+	// Never ask for the future, and use nulls=1 so periods with no data yet come back
+	// as null (skipped) rather than 0 (which would be written as a real reading).
+	if now := time.Now().UTC(); to.After(now) {
+		to = now
+	}
+	url := resourceUrl + resourceId + "/readings?period=PT30M&function=sum&nulls=1" +
 		"&from=" + from.UTC().Format(glowTimeFmt) + "&to=" + to.UTC().Format(glowTimeFmt)
 
 	resp, err := glowGet(url)
@@ -205,6 +210,9 @@ func getMeterReadings(m meter, from, to time.Time, catchup bool) error {
 	totalKwh := 0.0
 	points := make([]*write.Point, 0, len(usage.Data))
 	for _, d := range usage.Data {
+		if d.Missing {
+			continue
+		}
 		totalKwh += d.Kwh
 		points = append(points, readingPoint(m.name, "kwh", d.Kwh, d.Timestamp))
 	}
@@ -237,6 +245,9 @@ func getCostReadings(m meter, from, to time.Time) error {
 	totalPence := 0.0
 	points := make([]*write.Point, 0, len(cost.Data))
 	for _, d := range cost.Data {
+		if d.Missing {
+			continue
+		}
 		totalPence += d.Kwh // the value column; for a cost resource it's pence
 		points = append(points, readingPoint(m.name, "cost_p", d.Kwh, d.Timestamp))
 	}
