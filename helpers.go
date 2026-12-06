@@ -64,6 +64,8 @@ func today() time.Time {
 
 // Sets up all the required environment variables
 func setRequiredEnvironmentVariables() {
+	loadSecretsFile()
+
 	glowUsername = getEnvVar("glowUsername")
 	glowPassword = getEnvVar("glowPassword")
 	influxDbToken = getEnvVar("influxDbToken")

@@ -1,2 +1,4 @@
-local.env
+# Local settings - never commit
+secrets.env
+.env
 *.exe

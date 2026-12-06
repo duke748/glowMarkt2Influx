@@ -1,0 +1,25 @@
+# Runs the poller continuously.
+#
+# QNAP Container Station: create a volume (e.g. "glowmarkt-config"), put your secrets.env
+# (see secrets.env.example) in it, then Applications -> Create and paste this file.
+#
+# The image is built for Intel/AMD and ARM by GitHub Actions on every push to main.
+services:
+  glowmarkt:
+    image: ghcr.io/duke748/glowmarkt2influx:latest
+    container_name: glowmarkt
+    restart: unless-stopped
+    volumes:
+      # Volume holding secrets.env; read-only because the app never writes to it.
+      - glowmarkt-config:/config:ro
+    ports:
+      - "8080:8080" # optional: only needed for the /metrics and /catchup endpoints
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  glowmarkt-config: # change to your volume's name (here and above)
+    external: true # use an existing volume; Container Station won't create or delete it

@@ -14,7 +14,9 @@ https://play.google.com/store/apps/details?id=uk.co.hildebrand.brightionic&hl=en
 ## IOS App
 https://apps.apple.com/gb/app/bright/id1369989022
 
-## Environment Variables
+## Settings
+
+Settings are environment variables. Instead of setting them on the container, you can also put them in a **settings file** (see [secrets.env.example](secrets.env.example)) with one `KEY=value` per line. The app reads `/config/secrets.env` if it exists, or the path in `secretsFile`. Variables set directly on the container take priority over the file.
 
 ### Required
 | Variable | Description |
@@ -38,6 +40,7 @@ https://apps.apple.com/gb/app/bright/id1369989022
 | `mqttTopicPrefix` | `glow` | Topic prefix the display publishes under (it subscribes to `<prefix>/+/SENSOR/+`) |
 | `backfillDays` | | Run a one-off backfill of the previous N days plus today, then exit (see below) |
 | `backfillFrom`, `backfillTo` | | Run a one-off backfill between these dates (`YYYY-MM-DD`, inclusive; `backfillTo` defaults to today), then exit |
+| `secretsFile` | `/config/secrets.env` | Settings file to read (see above) |
 
 ## Data written to InfluxDB
 
@@ -57,14 +60,12 @@ Set `backfillDays` **or** `backfillFrom` (and optionally `backfillTo`). The app 
 How far back you can go depends on how much history Glowmarkt holds for your meter. Try a small range first and check the data before asking for years.
 
 ```
-docker run --rm \
-  -e glowUsername="..." -e glowPassword='...' \
-  -e influxDbUrl="http://192.168.1.20:8086" -e influxDbToken="..." \
-  -e influxDbOrg="..." -e influxDbBucket="..." \
-  -e latitude="51.48" -e longitude="-3.18" \
+docker run --rm -v glowmarkt-config:/config:ro \
   -e backfillFrom="2024-01-01" \
-  goglowmarkt
+  ghcr.io/duke748/glowmarkt2influx:latest
 ```
+
+Or, from a checkout of this repo with Go installed and the settings in your environment: `backfillDays=7 go run .`
 
 You can also start a backfill on the running container. It returns straight away; follow progress in the container logs:
 
@@ -88,30 +89,26 @@ POST http://<yourcontainer>:8080/catchup    ~ Body: { "setCatchup": true }
 
 In the Glow display's settings, point its MQTT output at your broker. If you use Home Assistant's Mosquitto broker, use that. Then set `mqttBroker` (plus `mqttUsername`/`mqttPassword` if needed) on this container. It subscribes alongside Home Assistant without affecting it, and writes to the `Live` measurement. That gives you near real-time power use in the same bucket as the half-hourly history.
 
-## Building the Docker image
+## Docker image
+
+GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) builds the image for Intel/AMD and ARM on every push to `main`. It publishes the image as `ghcr.io/duke748/glowmarkt2influx:latest`, so you don't need to build anything yourself.
+
+To build it locally instead, run `docker build --tag goglowmarkt .`.
+
+## Running on a QNAP (Container Station)
+
+1. **Settings file:** in Container Station, create a volume, for example `glowmarkt-config`. Fill in a copy of [secrets.env.example](secrets.env.example), name it `secrets.env`, and copy it into the volume's folder. Container Station shows that folder as the volume's mountpoint; it looks something like `/share/<pool>/<container-data>/volumes/glowmarkt-config/_data/`. If File Station doesn't show it, copy the file over SSH: `scp secrets.env <user>@<qnap-ip>:<mountpoint>/`.
+2. **Container:** in Container Station, go to **Applications → Create**. Name it `glowmarkt`, paste in [docker-compose.yml](docker-compose.yml) (change `glowmarkt-config` if you named your volume differently), and click **Create**. Container Station pulls the image and starts it. It runs from then on and restarts automatically after a reboot.
+3. **Check:** open the container's logs. You should see `Loaded N settings from /config/secrets.env`, then `InfluxDB health: pass`, then readings being written.
+
+**To update:** after new code is pushed, recreate the application in Container Station so it pulls the new `latest` image. If you change `secrets.env`, restart the container.
+
+Without Container Station, the same thing with plain Docker is:
 
 ```
-docker build --tag goglowmarkt .
-```
-
-If your QNAP has an ARM CPU, build for that platform:
-
-```
-docker buildx build --platform linux/arm64 --tag goglowmarkt --load .
-```
-
-To move the image to the QNAP without a registry, run `docker save goglowmarkt -o goglowmarkt.tar` and import the tar file in Container Station.
-
-## Running continuously
-
-```
-docker run -d --restart unless-stopped -p 8080:8080 \
-  -e glowUsername="..." -e glowPassword='...' \
-  -e influxDbUrl="http://192.168.1.20:8086" -e influxDbToken="..." \
-  -e influxDbOrg="..." -e influxDbBucket="..." \
-  -e latitude="51.48" -e longitude="-3.18" \
-  -e mqttBroker="tcp://192.168.1.10:1883" -e mqttUsername="..." -e mqttPassword='...' \
-  goglowmarkt
+docker run -d --name glowmarkt --restart unless-stopped -p 8080:8080 \
+  -v glowmarkt-config:/config:ro \
+  ghcr.io/duke748/glowmarkt2influx:latest
 ```
 
 ## Grafana dashboard
