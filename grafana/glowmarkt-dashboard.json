@@ -91,7 +91,7 @@
         "defaults": {
           "unit": "watt",
           "noValue": "No live data",
-          "decimals": 0,
+          "decimals": 2,
           "color": {
             "mode": "fixed",
             "fixedColor": "#338ced"

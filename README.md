@@ -1,5 +1,10 @@
 # go-glowMarkt
 ## Reads electricity/gas usage data from glowMarkt API from your SMETS1 or SMETS2 and injects into influxDB
+
+![The included Grafana dashboard: live power, today's usage and cost, change against last year, and daily and half-hourly electricity and gas compared with the same dates last year](grafana/sample.png)
+
+*The included [Grafana dashboard](#grafana-dashboard).*
+
 For real-time data you need Glowmarkt compatible hardware - which works with either smart or traditional meters. People with SMETS2 (or E&A SMETS 1) meters can access their half hourly data via Bright for free.
 Sign up using one of the links below and this will give you access to the API which is used to inject into influxDb
 
