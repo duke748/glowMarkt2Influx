@@ -1,5 +1,4 @@
 # Local settings - never commit
-secrets.env
+secrets*.env
 .env
 *.exe
-secrets-glowmarkt.env

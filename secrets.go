@@ -9,11 +9,11 @@ import (
 )
 
 // Default location of the settings file inside the container; mount a folder at /config to use it.
-const defaultSecretsFile = "/config/secrets.env"
+const defaultSecretsFile = "/config/secrets-glowmarkt.env"
 
 // loadSecretsFile reads KEY=value lines from a settings file into the environment, so passwords
 // and tokens can live in a file on a mounted volume instead of in the container definition.
-// The path is $secretsFile, or /config/secrets.env if that exists. Variables already set in the
+// The path is $secretsFile, or /config/secrets-glowmarkt.env if that exists. Variables already set in the
 // environment take precedence over the file.
 func loadSecretsFile() {
 	path := os.Getenv("secretsFile")

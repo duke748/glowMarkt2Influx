@@ -16,7 +16,7 @@ https://apps.apple.com/gb/app/bright/id1369989022
 
 ## Settings
 
-Settings are environment variables. Instead of setting them on the container, you can also put them in a **settings file** (see [secrets.env.example](secrets.env.example)) with one `KEY=value` per line. The app reads `/config/secrets.env` if it exists, or the path in `secretsFile`. Variables set directly on the container take priority over the file.
+Settings are environment variables. Instead of setting them on the container, you can also put them in a **settings file** (see [secrets-glowmarkt.env.example](secrets-glowmarkt.env.example)) with one `KEY=value` per line. The app reads `/config/secrets-glowmarkt.env` if it exists, or the path in `secretsFile`. Variables set directly on the container take priority over the file.
 
 ### Required
 | Variable | Description |
@@ -40,7 +40,7 @@ Settings are environment variables. Instead of setting them on the container, yo
 | `mqttTopicPrefix` | `glow` | Topic prefix the display publishes under (it subscribes to `<prefix>/+/SENSOR/+`) |
 | `backfillDays` | | Run a one-off backfill of the previous N days plus today, then exit (see below) |
 | `backfillFrom`, `backfillTo` | | Run a one-off backfill between these dates (`YYYY-MM-DD`, inclusive; `backfillTo` defaults to today), then exit |
-| `secretsFile` | `/config/secrets.env` | Settings file to read (see above) |
+| `secretsFile` | `/config/secrets-glowmarkt.env` | Settings file to read (see above) |
 
 ## Data written to InfluxDB
 
@@ -97,11 +97,11 @@ To build it locally instead, run `docker build --tag goglowmarkt .`.
 
 ## Running on a QNAP (Container Station)
 
-1. **Settings file:** in Container Station, create a volume, for example `glowmarkt-config`. Fill in a copy of [secrets.env.example](secrets.env.example), name it `secrets.env`, and copy it into the volume's folder. Container Station shows that folder as the volume's mountpoint; it looks something like `/share/<pool>/<container-data>/volumes/glowmarkt-config/_data/`. If File Station doesn't show it, copy the file over SSH: `scp secrets.env <user>@<qnap-ip>:<mountpoint>/`.
+1. **Settings file:** in Container Station, create a volume, for example `glowmarkt-config`. Fill in a copy of [secrets-glowmarkt.env.example](secrets-glowmarkt.env.example), name it `secrets-glowmarkt.env`, and copy it into the volume's folder. Container Station shows that folder as the volume's mountpoint; it looks something like `/share/<pool>/<container-data>/volumes/glowmarkt-config/_data/`. If File Station doesn't show it, copy the file over SSH: `scp secrets-glowmarkt.env <user>@<qnap-ip>:<mountpoint>/`.
 2. **Container:** in Container Station, go to **Applications → Create**. Name it `glowmarkt`, paste in [docker-compose.yml](docker-compose.yml) (change `glowmarkt-config` if you named your volume differently), and click **Create**. Container Station pulls the image and starts it. It runs from then on and restarts automatically after a reboot.
-3. **Check:** open the container's logs. You should see `Loaded N settings from /config/secrets.env`, then `InfluxDB health: pass`, then readings being written.
+3. **Check:** open the container's logs. You should see `Loaded N settings from /config/secrets-glowmarkt.env`, then `InfluxDB health: pass`, then readings being written.
 
-**To update:** after new code is pushed, recreate the application in Container Station so it pulls the new `latest` image. If you change `secrets.env`, restart the container.
+**To update:** after new code is pushed, recreate the application in Container Station so it pulls the new `latest` image. If you change `secrets-glowmarkt.env`, restart the container.
 
 Without Container Station, the same thing with plain Docker is:
 
