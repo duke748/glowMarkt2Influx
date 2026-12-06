@@ -81,5 +81,7 @@ func main() {
 	r.POST("/metrics", returnMetricsData)
 
 	fmt.Println("Listening for API requests (set PORT to change from 8080)")
-	r.Run()
+	if err := r.Run(); err != nil {
+		log.Fatalf("Can't start the HTTP server (is the port already in use? set PORT to change it): %v", err)
+	}
 }
